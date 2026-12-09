@@ -1,0 +1,52 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or commit SHA to deploy (never a moving branch)
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production
+  cancel-in-progress: true     # version from the knowledge check; you will fix it in the experiment
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Require evidence (missing evidence = failure)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          ok="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success" --jq '.total_count')"
+          echo "Commit $sha has $ok successful CI run(s)."
+          if [ "$ok" -lt 1 ]; then
+            echo "::error title=Missing evidence::No successful CI run for $sha. Refusing to deploy."
+            exit 1
+          fi
+      - name: Deploy
+        run: |
+          echo "Deploying version $(jq -r .version infra/deploy-config.json) to $(jq -r .region infra/deploy-config.json) from ${{ inputs.ref }}"
+      - name: Write the deployment record
+        run: |
+          mkdir -p out
+          jq -n --arg ref "${{ inputs.ref }}" --arg sha "$(git rev-parse HEAD)" --arg run "${{ github.run_id }}" \
+            '{ref: $ref, sha: $sha, run_id: $run}' > out/deploy-record.json
+          cat out/deploy-record.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-record
+          path: out/deploy-record.json
+          retention-days: 30

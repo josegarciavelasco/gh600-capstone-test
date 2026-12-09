@@ -1,0 +1,35 @@
+name: agent-guardrails
+
+on:
+  pull_request:
+    branches: [main]
+  pull_request_review:
+    types: [submitted, dismissed]     # re-evaluate when a review arrives
+
+permissions:
+  contents: read
+  pull-requests: read                 # needed to read the reviews
+
+jobs:
+  enforce-human-review:
+    name: enforce-human-review
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if the pull request is authored by a bot
+        if: ${{ github.event.pull_request.user.type == 'Bot' }}
+        run: |
+          echo "::error title=Guardrail::Bot-authored pull requests must be opened or owned by a human."
+          exit 1
+      - name: Require at least one human approval
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request.number;
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number });
+            const approvedByHuman = reviews.some(
+              (r) => r.state === 'APPROVED' && r.user && r.user.type === 'User'
+            );
+            if (!approvedByHuman) {
+              core.setFailed('Human approval is required before merge.');
+            }

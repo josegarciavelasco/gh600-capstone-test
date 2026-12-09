@@ -1,0 +1,62 @@
+name: agent-plan-apply
+
+on:
+  workflow_dispatch:
+    inputs:
+      risk:
+        description: Risk declared by the agent plan
+        type: choice
+        options: [low, medium, high]
+        default: low
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      risk: ${{ steps.read.outputs.risk }}
+    steps:
+      - name: The agent produces a machine-readable plan
+        env:
+          RISK: ${{ inputs.risk }}
+        run: |
+          mkdir -p out
+          jq -n --arg risk "$RISK" '{summary: "Update deploy notes", risk: $risk}' > out/plan.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: out/plan.json
+          retention-days: 7
+      - id: read
+        name: Read risk from plan.json
+        run: echo "risk=$(jq -r .risk out/plan.json)" >> "$GITHUB_OUTPUT"
+
+  apply:
+    name: apply (approval required)
+    needs: plan
+    if: ${{ needs.plan.outputs.risk != 'low' }}
+    runs-on: ubuntu-latest
+    environment: approval-required
+    steps:
+      - uses: actions/download-artifact@v4      # every job has its own runner: download is mandatory
+        with:
+          name: plan
+          path: out
+      - name: Apply plan (after human approval)
+        run: cat out/plan.json
+
+  apply_auto:
+    name: apply (auto)
+    needs: plan
+    if: ${{ needs.plan.outputs.risk == 'low' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: out
+      - name: Apply plan (low risk)
+        run: cat out/plan.json
